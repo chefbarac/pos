@@ -1785,6 +1785,38 @@
                     return [{ name: (tx.item || "").trim(), qty: Number(tx.qty) || 1 }];
                 }
 
+                // Whole-number match, so sale #16 does not also match #160 or #1600
+                function noteMentionsSale(note, id) {
+                    return new RegExp("(?:Sale |POS)#" + id + "(?!\\d)").test(String(note || ""));
+                }
+
+                // Cancel reversed POS stock-outs against their reversal stock-ins (for COGS and flow)
+                function netReversedMoves(moves) {
+                    const left = {};
+                    const key = (m) => m.transactionId + "|" + m.materialId;
+                    (moves || []).forEach((m) => {
+                        if (m.source === "pos-sale-reverse") left[key(m)] = (left[key(m)] || 0) + (Number(m.qty) || 0);
+                    });
+                    const used = Object.assign({}, left);
+                    const outs = [];
+                    (moves || []).forEach((m) => {
+                        if (m.source === "pos-sale-reverse") return;
+                        if (m.type !== "out" || m.source !== "pos-sale" || !left[key(m)]) return outs.push(m);
+                        const cut = Math.min(left[key(m)], Number(m.qty) || 0);
+                        left[key(m)] -= cut;
+                        if (Number(m.qty) - cut > 1e-9) outs.push(Object.assign({}, m, { qty: Number(m.qty) - cut }));
+                    });
+                    // Keep any reversal quantity that had no matching stock-out
+                    (moves || []).forEach((m) => {
+                        const k = key(m);
+                        if (m.source !== "pos-sale-reverse" || !left[k]) return;
+                        const q = Math.min(left[k], Number(m.qty) || 0);
+                        left[k] -= q;
+                        if (q > 1e-9) outs.push(Object.assign({}, m, { qty: q }));
+                    });
+                    return outs;
+                }
+
                 function noteWantsOptional(note) {
                     const n = (note || "").toLowerCase();
                     return ["free print", "with print", "include print", "free a4", "+print", "with packaging", "with options", "with eyelet"].some((t) => n.includes(t));
@@ -1817,7 +1849,7 @@
                             const prior = (existingMoves || []).filter(
                                 (m) =>
                                     (m.source === "pos-sale" && m.transactionId === tx.id) ||
-                                    (m.note && (String(m.note).indexOf("Sale #" + tx.id) !== -1 || String(m.note).indexOf("POS#" + tx.id) !== -1)),
+                                    noteMentionsSale(m.note, tx.id),
                             );
                             if (prior.length && !force) {
                                 result.skipped = true;
@@ -1964,7 +1996,7 @@
                             (m) =>
                                 m.type === "out" &&
                                 ((m.source === "pos-sale" && m.transactionId === tx.id) ||
-                                    (m.note && (String(m.note).indexOf("Sale #" + tx.id) !== -1 || String(m.note).indexOf("POS#" + tx.id) !== -1))),
+                                    noteMentionsSale(m.note, tx.id)),
                         );
                         // Avoid double-reverse: if we already have reverse ins for this sale, skip
                         const priorReverses = (all || []).filter((m) => m.type === "in" && m.source === "pos-sale-reverse" && m.transactionId === tx.id);
@@ -7019,7 +7051,7 @@
                 function reportPeriodBounds(range, customOpts) {
                     const now = new Date();
                     let from, to;
-                    const custom = customOpts || (range === "custom" ? App.metricsCustom || App.reportCustom : App.reportCustom);
+                    const custom = customOpts || App.reportCustom;
                     if (range === "today") {
                         from = startOfDay(now);
                         to = endOfDay(now);
@@ -7040,8 +7072,8 @@
                     } else if (range === "all") {
                         from = null;
                         to = endOfDay(now);
-                    } else if (range === "custom" && custom && custom.from) {
-                        from = startOfDay(new Date(custom.from));
+                    } else if (range === "custom" && custom && (custom.from || custom.to)) {
+                        from = custom.from ? startOfDay(new Date(custom.from)) : null;
                         to = custom.to ? endOfDay(new Date(custom.to)) : endOfDay(now);
                     } else {
                         from = startOfDay(now);
@@ -7407,7 +7439,7 @@
                     const accumulatedNetIncome = revenueAll - cogsAll - opexAll;
 
                     // Equity from actual components — never Assets−Liabilities as "retained earnings"
-                    const calculatedEquity = openingEquityAtStart + capitalContributions + accumulatedNetIncome - capitalDrawings;
+                    const calculatedEquity = openingEquityAtStart + fixedAssets + capitalContributions + accumulatedNetIncome - capitalDrawings;
                     const equityUnexplained = Math.round((totalAssets - liabilities - calculatedEquity) * 100) / 100;
                     const equity = calculatedEquity;
                     const seedCapital = openingEquityAtStart; // for labels/copy that still reference seedCapital
@@ -7461,6 +7493,9 @@
                         );
                     }
                     bs.appendChild(stmtRow("Opening equity (net assets at start)", openingEquityAtStart, { indent: true, signed: true }));
+                    if (fixedAssets > 0) {
+                        bs.appendChild(stmtRow("Equipment & fixed assets (counted as owner-provided)", fixedAssets, { indent: true }));
+                    }
                     bs.appendChild(stmtRow("Owner contributions", ownerContrib, { indent: true }));
                     if (Math.abs(businessFundsContrib) > 0.005) {
                         bs.appendChild(stmtRow("Business funds contributed", businessFundsContrib, { indent: true }));
@@ -8053,6 +8088,7 @@
                         "Opening inventory (Costing start): " + fmtPeso(openingInventoryEquity),
                         "AP at Costing start (txn dates): " + fmtPeso(apAtCostingStart),
                         "Opening equity (net): " + fmtPeso(openingEquityAtStart),
+                        fixedAssets > 0 ? "Equipment & fixed assets (owner-provided): " + fmtPeso(fixedAssets) : null,
                         "Owner contributions: " + fmtPeso(ownerContrib) + " (capital once — not revenue)",
                         Math.abs(businessFundsContrib) > 0.005 ? "Business funds contributed: " + fmtPeso(businessFundsContrib) : null,
                         "Owner drawings: " + fmtPeso(ownerDraw),
@@ -8251,6 +8287,9 @@
                     // Baseline metrics: sales with excludeFromForecast are omitted (realistic expectations).
                     const baselineTxs = (periodTxs || []).filter((t) => t.type !== "sale" || !isExcludedFromForecast(t));
                     let snap = null;
+                    // Leave out stock used by sales that are excluded from the baseline
+                    const excludedIds = new Set((periodTxs || []).filter((t) => t.type === "sale" && isExcludedFromForecast(t)).map((t) => t.id));
+                    const baselineMoves = (moves) => (moves || []).filter((m) => m.transactionId == null || !excludedIds.has(m.transactionId));
                     try {
                         snap = await loadCostingInventorySnapshot();
                         costingOk = !!snap.ok;
@@ -8260,8 +8299,6 @@
                             if (snap.metrics && snap.metrics.avgMargin != null && isFinite(snap.metrics.avgMargin)) {
                                 avgMargin = snap.metrics.avgMargin;
                             }
-                            // Prefer margin-based COGS on baseline revenue so excluded one-offs do not distort GP.
-                            // Stock-out COGS is period-wide and may include materials for excluded sales.
                             const matNames = typeof materialNameSetFromSnap === "function" ? materialNameSetFromSnap(snap) : new Set();
                             if (typeof splitExpensesInventoryVsOpex === "function") {
                                 const split = splitExpensesInventoryVsOpex(baselineTxs, matNames);
@@ -8270,7 +8307,7 @@
                                 opex = sumBy(baselineTxs, (t) => t.type === "expense");
                             }
                             if (typeof computePeriodCogsBreakdown === "function") {
-                                cogsBreakdown = computePeriodCogsBreakdown(snap.moves || [], snap.materials || [], periodFrom, periodTo);
+                                cogsBreakdown = computePeriodCogsBreakdown(baselineMoves(snap.moves), snap.materials || [], periodFrom, periodTo);
                             }
                         } else {
                             opex = sumBy(baselineTxs, (t) => t.type === "expense");
@@ -8279,20 +8316,17 @@
                         opex = sumBy(baselineTxs, (t) => t.type === "expense");
                     }
                     const revenue = sumBy(baselineTxs, (t) => t.type === "sale");
-                    if (avgMargin != null && revenue > 0) {
+                    // Actual stock-outs first (same as Financial Statements); margin estimate only if there are none
+                    if (snap && snap.ok) {
+                        const actual = computePeriodCogsFromMoves(baselineMoves(snap.moves), snap.materials || [], periodFrom, periodTo);
+                        if (actual.hasData) {
+                            cogs = actual.cogs;
+                            cogsSource = "stock-outs";
+                        }
+                    }
+                    if (cogs == null && avgMargin != null && revenue > 0) {
                         cogs = revenue * (1 - avgMargin / 100);
                         cogsSource = "margin-estimate";
-                    } else if (typeof computePeriodCogsFromMoves === "function" && periodFrom && periodTo) {
-                        try {
-                            const snap2 = snap && snap.ok ? snap : await loadCostingInventorySnapshot();
-                            if (snap2.ok) {
-                                const cogsRes = computePeriodCogsFromMoves(snap2.moves || [], snap2.materials || [], periodFrom, periodTo);
-                                if (cogsRes && cogsRes.hasData) {
-                                    cogs = cogsRes.cogs;
-                                    cogsSource = "stock-outs";
-                                }
-                            }
-                        } catch (e2) {}
                     }
                     if (cogs == null) cogs = 0;
                     return { cogs, cogsSource, avgMargin, opex, inventoryValue, costingOk, revenue, cogsBreakdown };
@@ -8454,7 +8488,7 @@
                     const bounds = reportPeriodBounds(App.metricsRange, App.metricsCustom);
                     const periodFrom = bounds.from;
                     const periodTo = bounds.to;
-                    const periodTxs = periodFrom == null ? allTxs : allTxs.filter((t) => inRange(t.date, periodFrom, periodTo));
+                    const periodTxs = periodFrom == null ? allTxs.filter((t) => inRange(t.date, new Date(0), periodTo)) : allTxs.filter((t) => inRange(t.date, periodFrom, periodTo));
                     const prevBounds = previousPeriodBounds(periodFrom || startOfDay(new Date(0)), periodTo || endOfDay(new Date()));
                     const prevTxs = prevBounds.from && prevBounds.to ? allTxs.filter((t) => inRange(t.date, prevBounds.from, prevBounds.to)) : [];
 
@@ -9237,7 +9271,7 @@
                     let moveCount = 0;
                     const fromT = from ? from.getTime() : 0;
                     const toT = to ? to.getTime() : Number.POSITIVE_INFINITY;
-                    (moves || []).forEach((m) => {
+                    netReversedMoves(moves).forEach((m) => {
                         if (m.type !== "out") return;
                         const d = Number(m.date) || Number(m.createdAt) || 0;
                         if (d < fromT || d > toT) return;
@@ -9259,7 +9293,7 @@
                     const byMat = {};
                     const fromT = from ? from.getTime() : 0;
                     const toT = to ? to.getTime() : Number.POSITIVE_INFINITY;
-                    (moves || []).forEach((m) => {
+                    netReversedMoves(moves).forEach((m) => {
                         if (m.type !== "out") return;
                         const d = Number(m.date) || Number(m.createdAt) || 0;
                         if (d < fromT || d > toT) return;
@@ -9308,7 +9342,7 @@
                         adjustCount = 0;
                     const fromT = from ? from.getTime() : 0;
                     const toT = to ? to.getTime() : Number.POSITIVE_INFINITY;
-                    (moves || []).forEach((m) => {
+                    netReversedMoves(moves).forEach((m) => {
                         const d = Number(m.date) || Number(m.createdAt) || 0;
                         if (d < fromT || d > toT) return;
                         const q = Number(m.qty) || 0;
