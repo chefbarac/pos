@@ -918,6 +918,18 @@
                 padding-left: 14px;
                 color: var(--ink-soft);
             }
+            .stmt-row.clickable {
+                cursor: pointer;
+                border-radius: 6px;
+            }
+            .stmt-row.clickable:hover {
+                background: color-mix(in srgb, var(--accent) 7%, transparent);
+            }
+            .stmt-row.clickable span:first-child::after {
+                content: "  ›";
+                color: var(--ink-soft);
+                font-weight: 400;
+            }
             .stmt-row.section-head {
                 font-weight: 700;
                 font-size: 12px;
@@ -976,6 +988,18 @@
                 border: 1px solid var(--border);
                 border-radius: 12px;
                 padding: 12px 14px;
+            }
+            .summary-card.clickable {
+                cursor: pointer;
+                transition: border-color 0.15s ease, box-shadow 0.15s ease;
+            }
+            .summary-card.clickable:hover {
+                border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+                box-shadow: 0 1px 4px rgba(0, 0, 0, 0.05);
+            }
+            .summary-card.clickable .sc-label::after {
+                content: "  ›";
+                font-weight: 400;
             }
             .sc-label {
                 font-size: 10.5px;
@@ -6776,12 +6800,31 @@
 
                     // fund transfers this period
                     const transfers = txs.filter((t) => t.type === "transfer").sort((a, b) => new Date(b.date) - new Date(a.date));
-                    const transferSection = el("div", { class: "section" }, [el("div", { class: "section-title" }, "FUND TRANSFERS THIS PERIOD")]);
+                    const transferBody = el("div", { style: "display:none" });
+                    const transferToggle = el(
+                        "button",
+                        {
+                            type: "button",
+                            class: "btn btn-secondary btn-small",
+                            style: "padding:4px 10px;font-size:11px",
+                        },
+                        "Show",
+                    );
+                    const transferTitle = el("div", { class: "section-title", style: "display:flex;align-items:center;justify-content:space-between;gap:8px" }, [
+                        el("span", {}, "FUND TRANSFERS THIS PERIOD" + (transfers.length ? " (" + transfers.length + ")" : "")),
+                        transferToggle,
+                    ]);
+                    const transferSection = el("div", { class: "section" }, [transferTitle, transferBody]);
                     if (transfers.length === 0) {
-                        transferSection.appendChild(el("div", { class: "empty small" }, "No GCash, bank, owner, or business funds transfers in this period."));
+                        transferBody.appendChild(el("div", { class: "empty small" }, "No GCash, bank, owner, or business funds transfers in this period."));
                     } else {
-                        transfers.forEach((t) => transferSection.appendChild(txRow(t)));
+                        transfers.forEach((t) => transferBody.appendChild(txRow(t)));
                     }
+                    transferToggle.addEventListener("click", () => {
+                        const hidden = transferBody.style.display === "none";
+                        transferBody.style.display = hidden ? "" : "none";
+                        transferToggle.textContent = hidden ? "Hide" : "Show";
+                    });
                     wrap.appendChild(transferSection);
 
                     // category breakdown (sales) — spread across each transaction's line items
@@ -6874,9 +6917,17 @@
 
                 function stmtRow(label, amount, opts) {
                     opts = opts || {};
-                    const cls = "stmt-row" + (opts.indent ? " indent" : "") + (opts.section ? " section-head" : "") + (opts.total ? " total" : "") + (opts.grand ? " grand" : "");
+                    const cls =
+                        "stmt-row" +
+                        (opts.indent ? " indent" : "") +
+                        (opts.section ? " section-head" : "") +
+                        (opts.total ? " total" : "") +
+                        (opts.grand ? " grand" : "") +
+                        (opts.clickable ? " clickable" : "");
                     if (opts.section) {
-                        return el("div", { class: cls }, [el("span", {}, label)]);
+                        const row = el("div", { class: cls }, [el("span", {}, label)]);
+                        if (opts.onClick) row.addEventListener("click", opts.onClick);
+                        return row;
                     }
                     const amtCls = "stmt-amt" + (opts.signed && amount > 0 ? " pos" : opts.signed && amount < 0 ? " neg" : "");
                     let show = "";
@@ -6884,7 +6935,85 @@
                     else if (opts.text != null) show = String(opts.text);
                     else if (opts.pct) show = fmtPct(amount);
                     else show = fmtPeso(amount);
-                    return el("div", { class: cls }, [el("span", {}, label), el("span", { class: amtCls }, show)]);
+                    const row = el("div", { class: cls }, [el("span", {}, label), el("span", { class: amtCls }, show)]);
+                    if (opts.onClick) {
+                        row.addEventListener("click", opts.onClick);
+                        row.setAttribute("role", "button");
+                        row.setAttribute("tabindex", "0");
+                        row.addEventListener("keydown", (e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                opts.onClick(e);
+                            }
+                        });
+                    }
+                    return row;
+                }
+
+                function openCogsBreakdownModal(ctx) {
+                    ctx = ctx || {};
+                    const overlay = el("div", { class: "overlay" });
+                    const modal = el("div", { class: "modal" });
+                    modal.appendChild(
+                        el("div", { class: "modal-title-row" }, [
+                            el("div", { class: "modal-title" }, "COGS breakdown"),
+                            el("button", { type: "button", class: "receipt-copy-icon", title: "Close", onclick: () => overlay.remove() }, "✕"),
+                        ]),
+                    );
+                    modal.appendChild(
+                        el(
+                            "div",
+                            { class: "help-text", style: "margin:0 0 10px 0" },
+                            (ctx.periodLabel || "Period") +
+                                " · " +
+                                (ctx.sourceLabel || "COGS source") +
+                                (ctx.estimated ? " (estimated)" : ""),
+                        ),
+                    );
+                    modal.appendChild(
+                        el("div", { class: "totalsrow" }, [el("span", {}, "COGS total"), el("span", { class: "val" }, fmtPeso(ctx.total || 0))]),
+                    );
+
+                    const rows = Array.isArray(ctx.rows) ? ctx.rows : [];
+                    const stockOutTotal = rows.reduce((s, r) => s + (Number(r.cogs) || 0), 0);
+                    if (ctx.source === "margin-estimate" && rows.length) {
+                        modal.appendChild(
+                            el("div", { class: "totalsrow" }, [el("span", {}, "Stock-out moves total (actual)"), el("span", { class: "val" }, fmtPeso(stockOutTotal))]),
+                        );
+                    }
+                    if (!rows.length) {
+                        const msg =
+                            ctx.source === "margin-estimate"
+                                ? "No stock-out move breakdown for this period. COGS is estimated from average product margin."
+                                : "No stock-out moves found for this period. COGS is ₱0 until material consumption is recorded in Costing.";
+                        modal.appendChild(el("div", { class: "help-text" }, msg));
+                    } else {
+                        const list = el("div", { class: "linelist" });
+                        rows.forEach((r) => {
+                            const qtyLabel = fmtNumish(r.qty) + (r.unit ? " " + r.unit : "");
+                            const sub = qtyLabel + " × " + fmtPeso(r.costPerUnit) + " · " + r.moveCount + " move" + (r.moveCount === 1 ? "" : "s");
+                            list.appendChild(
+                                el("div", { class: "linerow" }, [
+                                    el("div", { class: "linerow-main" }, [
+                                        el("div", { class: "linerow-name" }, r.name || "Material"),
+                                        el("div", { class: "linerow-sub" }, sub),
+                                    ]),
+                                    el("div", { class: "linerow-amt" }, fmtPeso(r.cogs)),
+                                ]),
+                            );
+                        });
+                        modal.appendChild(list);
+                        if (ctx.note) modal.appendChild(el("div", { class: "help-text" }, ctx.note));
+                    }
+
+                    const actions = el("div", { class: "modal-actions" });
+                    actions.appendChild(el("button", { type: "button", class: "btn btn-secondary", onclick: () => overlay.remove() }, "Close"));
+                    modal.appendChild(actions);
+                    overlay.appendChild(modal);
+                    overlay.addEventListener("click", (e) => {
+                        if (e.target === overlay) overlay.remove();
+                    });
+                    document.body.appendChild(overlay);
                 }
 
                 function reportPeriodBounds(range, customOpts) {
@@ -7121,14 +7250,41 @@
                     pl.appendChild(stmtRow("Total revenue", revenue, { total: true }));
 
                     pl.appendChild(stmtRow("Cost of goods / services", 0, { section: true }));
+                    const cogsBreakdown =
+                        costingSnap.ok && typeof computePeriodCogsBreakdown === "function"
+                            ? computePeriodCogsBreakdown(costingSnap.moves || [], costingSnap.materials || [], periodFrom, periodTo)
+                            : { rows: [], total: cogs, totalQty: 0, moveCount: 0 };
+                    const openCogsBreakdown = () =>
+                        openCogsBreakdownModal({
+                            periodLabel,
+                            source: cogsSource,
+                            sourceLabel:
+                                cogsSource === "stock-outs"
+                                    ? "Costing stock-outs"
+                                    : cogsSource === "margin-estimate"
+                                      ? "Estimated from avg margin @" + fmtPct(avgMargin)
+                                      : cogsSource === "rollforward"
+                                        ? "Inventory rollforward"
+                                        : "No consumption data",
+                            estimated: !!cogsEstimated,
+                            total: cogs,
+                            rows: cogsBreakdown.rows,
+                            note:
+                                cogsSource === "stock-outs"
+                                    ? "Values use each material's current costPerUnit from Costing."
+                                    : cogsSource === "margin-estimate"
+                                      ? "Displayed COGS is a margin estimate; stock-out moves (if any) are listed above."
+                                      : "",
+                        });
+                    const cogsRowOpts = { indent: true, clickable: true, onClick: openCogsBreakdown };
                     if (cogsSource === "stock-outs") {
-                        pl.appendChild(stmtRow("COGS (materials consumed — Costing stock-outs)", cogs, { indent: true }));
+                        pl.appendChild(stmtRow("COGS (materials consumed — Costing stock-outs)", cogs, cogsRowOpts));
                     } else if (cogsSource === "rollforward") {
-                        pl.appendChild(stmtRow("COGS (opening + purchases − ending inventory)", cogs, { indent: true }));
+                        pl.appendChild(stmtRow("COGS (opening + purchases − ending inventory)", cogs, cogsRowOpts));
                     } else if (cogsSource === "margin-estimate") {
-                        pl.appendChild(stmtRow("Estimated COGS @" + fmtPct(avgMargin) + " margin (fallback)", cogs, { indent: true }));
+                        pl.appendChild(stmtRow("Estimated COGS @" + fmtPct(avgMargin) + " margin (fallback)", cogs, cogsRowOpts));
                     } else {
-                        pl.appendChild(stmtRow("COGS (no consumption data yet)", cogs, { indent: true }));
+                        pl.appendChild(stmtRow("COGS (no consumption data yet)", cogs, cogsRowOpts));
                     }
                     pl.appendChild(stmtRow("Gross profit", grossProfit, { total: true, signed: true }));
 
@@ -7690,7 +7846,7 @@
                         invCard.appendChild(stmtRow("POS inventory purchases after Costing start (this period)", posInvPurchasesPostCosting, { indent: true }));
                         invCard.appendChild(stmtRow("Costing stock-ins (same window)", invFlow.ins, { indent: true }));
                         invCard.appendChild(stmtRow("Post-start purchases − Costing stock-ins", invPurchaseVsCostingIns, { indent: true, signed: true }));
-                        invCard.appendChild(stmtRow("COGS on P&L (" + (cogsEstimated ? "estimated" : cogsSource) + ")", cogs, { indent: true }));
+                        invCard.appendChild(stmtRow("COGS on P&L (" + (cogsEstimated ? "estimated" : cogsSource) + ")", cogs, { indent: true, clickable: true, onClick: openCogsBreakdown }));
                         if (Math.abs(posInvPurchasesPreCosting) > 0.005) {
                             invCard.appendChild(
                                 stmtRow("POS inventory purchases before Costing (this period, excluded from bridge)", posInvPurchasesPreCosting, {
@@ -8091,10 +8247,12 @@
                     let opex = 0;
                     let inventoryValue = 0;
                     let costingOk = false;
+                    let cogsBreakdown = { rows: [], total: 0, totalQty: 0, moveCount: 0 };
                     // Baseline metrics: sales with excludeFromForecast are omitted (realistic expectations).
                     const baselineTxs = (periodTxs || []).filter((t) => t.type !== "sale" || !isExcludedFromForecast(t));
+                    let snap = null;
                     try {
-                        const snap = await loadCostingInventorySnapshot();
+                        snap = await loadCostingInventorySnapshot();
                         costingOk = !!snap.ok;
                         if (snap.ok) {
                             const inv = typeof computeInventoryAtCost === "function" ? computeInventoryAtCost(snap.materials || []) : { total: 0 };
@@ -8111,6 +8269,9 @@
                             } else {
                                 opex = sumBy(baselineTxs, (t) => t.type === "expense");
                             }
+                            if (typeof computePeriodCogsBreakdown === "function") {
+                                cogsBreakdown = computePeriodCogsBreakdown(snap.moves || [], snap.materials || [], periodFrom, periodTo);
+                            }
                         } else {
                             opex = sumBy(baselineTxs, (t) => t.type === "expense");
                         }
@@ -8123,7 +8284,7 @@
                         cogsSource = "margin-estimate";
                     } else if (typeof computePeriodCogsFromMoves === "function" && periodFrom && periodTo) {
                         try {
-                            const snap2 = await loadCostingInventorySnapshot();
+                            const snap2 = snap && snap.ok ? snap : await loadCostingInventorySnapshot();
                             if (snap2.ok) {
                                 const cogsRes = computePeriodCogsFromMoves(snap2.moves || [], snap2.materials || [], periodFrom, periodTo);
                                 if (cogsRes && cogsRes.hasData) {
@@ -8134,7 +8295,7 @@
                         } catch (e2) {}
                     }
                     if (cogs == null) cogs = 0;
-                    return { cogs, cogsSource, avgMargin, opex, inventoryValue, costingOk, revenue };
+                    return { cogs, cogsSource, avgMargin, opex, inventoryValue, costingOk, revenue, cogsBreakdown };
                 }
 
                 function scoreBusinessHealth(ctx) {
@@ -8397,9 +8558,41 @@
 
                     // ---- Profitability ----
                     wrap.appendChild(el("div", { class: "section-title" }, "PROFITABILITY"));
+                    const cogsCard = summaryCard("COGS" + (pl.cogsSource === "margin-estimate" ? " (est.)" : ""), pl.cogs, "expenses");
+                    cogsCard.classList.add("clickable");
+                    cogsCard.setAttribute("role", "button");
+                    cogsCard.setAttribute("tabindex", "0");
+                    cogsCard.title = "Click for COGS breakdown";
+                    const openReportCogsBreakdown = () =>
+                        openCogsBreakdownModal({
+                            periodLabel,
+                            source: pl.cogsSource,
+                            sourceLabel:
+                                pl.cogsSource === "stock-outs"
+                                    ? "Costing stock-outs"
+                                    : pl.cogsSource === "margin-estimate"
+                                      ? "Estimated from avg margin @" + fmtPct(pl.avgMargin)
+                                      : "No consumption data",
+                            estimated: pl.cogsSource === "margin-estimate",
+                            total: pl.cogs,
+                            rows: (pl.cogsBreakdown && pl.cogsBreakdown.rows) || [],
+                            note:
+                                pl.cogsSource === "stock-outs"
+                                    ? "Values use each material's current costPerUnit from Costing."
+                                    : pl.cogsSource === "margin-estimate"
+                                      ? "Displayed COGS is a margin estimate; stock-out moves (if any) are listed above."
+                                      : "",
+                        });
+                    cogsCard.addEventListener("click", openReportCogsBreakdown);
+                    cogsCard.addEventListener("keydown", (e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            openReportCogsBreakdown();
+                        }
+                    });
                     const profitCards = [
                         summaryCard("Gross revenue", pl.revenue, "sales"),
-                        summaryCard("COGS" + (pl.cogsSource === "margin-estimate" ? " (est.)" : ""), pl.cogs, "expenses"),
+                        cogsCard,
                         summaryCard("Gross profit", grossProfit, grossProfit >= 0 ? "sales" : "expenses"),
                         summaryCardText("Gross margin", grossMarginPct != null ? fmtPct(grossMarginPct) : "—", "sales"),
                         summaryCard("Operating expenses", pl.opex, "expenses"),
@@ -9055,6 +9248,46 @@
                         moveCount++;
                     });
                     return { cogs, outQty, moveCount, hasData: moveCount > 0 };
+                }
+
+                /** Per-material COGS breakdown for stock-outs in [from,to]. */
+                function computePeriodCogsBreakdown(moves, materials, from, to) {
+                    const matById = {};
+                    (materials || []).forEach((m) => {
+                        matById[m.id] = m;
+                    });
+                    const byMat = {};
+                    const fromT = from ? from.getTime() : 0;
+                    const toT = to ? to.getTime() : Number.POSITIVE_INFINITY;
+                    (moves || []).forEach((m) => {
+                        if (m.type !== "out") return;
+                        const d = Number(m.date) || Number(m.createdAt) || 0;
+                        if (d < fromT || d > toT) return;
+                        const q = Number(m.qty) || 0;
+                        if (q <= 0) return;
+                        const mat = matById[m.materialId] || {};
+                        const cost = Number(mat.costPerUnit) || 0;
+                        const key = m.materialId != null ? String(m.materialId) : "_unknown";
+                        if (!byMat[key]) {
+                            byMat[key] = {
+                                materialId: m.materialId,
+                                name: mat.name || "Unknown material",
+                                unit: mat.unit || "",
+                                qty: 0,
+                                costPerUnit: cost,
+                                cogs: 0,
+                                moveCount: 0,
+                            };
+                        }
+                        byMat[key].qty += q;
+                        byMat[key].cogs += q * cost;
+                        byMat[key].moveCount += 1;
+                    });
+                    const rows = Object.values(byMat).sort((a, b) => b.cogs - a.cogs);
+                    const total = rows.reduce((s, r) => s + r.cogs, 0);
+                    const totalQty = rows.reduce((s, r) => s + r.qty, 0);
+                    const moveCount = rows.reduce((s, r) => s + r.moveCount, 0);
+                    return { rows, total, totalQty, moveCount };
                 }
 
                 /**
