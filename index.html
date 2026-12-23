@@ -5799,6 +5799,7 @@
                 async function openReceiptModal(t, lines) {
                     const company = await getActiveCompany();
                     const businessName = company ? company.name : "My Shop";
+                    const tagline = ((company && company.tagline) || "").trim();
                     const id = t.id;
                     const kindMap = { sale: "Sales Receipt", expense: "Expense Receipt", transfer: "Transfer Receipt" };
                     const kindLabel = kindMap[t.type] || "Receipt";
@@ -5833,6 +5834,7 @@
                     paper.appendChild(
                         el("div", { class: "receipt-center" }, [
                             el("div", { class: "receipt-shop" }, businessName),
+                            ...(tagline ? [el("div", { class: "receipt-sub" }, tagline)] : []),
                             el("div", { class: "receipt-sub" }, kindLabel),
                             el("div", { class: "receipt-sub" }, dateStr + " · " + timeStr),
                         ]),
@@ -6139,6 +6141,7 @@
                                 : [];
                         return {
                             businessName,
+                            tagline,
                             kindLabel,
                             dateStr,
                             timeStr,
@@ -6159,7 +6162,7 @@
                     }
 
                     copyIconBtn.addEventListener("click", async () => {
-                        const text = receiptAsText(t, visibleLines(), businessName, kindLabel, dateStr, timeStr, computedTotal());
+                        const text = receiptAsText(t, visibleLines(), businessName, kindLabel, dateStr, timeStr, computedTotal(), tagline);
                         try {
                             await navigator.clipboard.writeText(text);
                             toast("Receipt copied · paste it in Messenger");
@@ -6254,6 +6257,19 @@
                         y += 20;
                         ctx.font = "12px " + fontMono;
                         ctx.fillStyle = muted;
+                        if (data.tagline) {
+                            let row = "";
+                            data.tagline.split(/\s+/).forEach((word) => {
+                                const next = row ? row + " " + word : word;
+                                if (row && ctx.measureText(next).width > contentW) {
+                                    ctx.fillText(row, W / 2, y);
+                                    y += 16;
+                                    row = word;
+                                } else row = next;
+                            });
+                            ctx.fillText(clipText(ctx, row, contentW), W / 2, y);
+                            y += 16;
+                        }
                         ctx.fillText(clipText(ctx, data.kindLabel, contentW), W / 2, y);
                         y += 16;
                         ctx.fillText(clipText(ctx, data.dateStr + " · " + data.timeStr, contentW), W / 2, y);
@@ -6356,9 +6372,10 @@
                     return canvas;
                 }
 
-                function receiptAsText(t, lines, businessName, kindLabel, dateStr, timeStr, total) {
+                function receiptAsText(t, lines, businessName, kindLabel, dateStr, timeStr, total, tagline) {
                     const rows = [];
                     rows.push(businessName);
+                    if (tagline) rows.push(tagline);
                     rows.push(kindLabel + " · " + dateStr + " " + timeStr);
                     rows.push("------------------------------");
                     if (t.type === "transfer") {
@@ -11951,6 +11968,14 @@
                         toast("Shop name saved");
                     });
                     bizCard.appendChild(nameInp);
+
+                    bizCard.appendChild(el("label", { class: "flabel" }, "Motto / Tagline"));
+                    const taglineInp = el("input", { type: "text", class: "finput", value: (company && company.tagline) || "", maxlength: "80", placeholder: "Shown on receipts (optional)" });
+                    taglineInp.addEventListener("change", async () => {
+                        await updateActiveCompany({ tagline: taglineInp.value.trim() });
+                        toast("Tagline saved");
+                    });
+                    bizCard.appendChild(taglineInp);
 
                     bizCard.appendChild(el("label", { class: "flabel" }, "Starting Balances"));
                     bizCard.appendChild(el("div", { class: "help-text" }, "These are added to sales, expenses, and transfers to calculate the running balance shown on Home and Reports."));
